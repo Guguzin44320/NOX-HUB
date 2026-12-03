@@ -1,4 +1,4 @@
-NOX HUB 1.1.0 — Auto Fama
+NOX HUB 1.1.1 — Auto Fama
 
 Abra Auto Fama e ative Andar e conversar automaticamente. O recurso começa
 desligado. O botão Inspecionar NPCs apresenta contagens reais de Models,
@@ -48,14 +48,32 @@ Fama/apoio oficial, regras e recompensas continuam sob controle do jogo.
 
 Desligar cancela rota, cálculo assíncrono, hold e timers. No máximo uma rota
 e um cálculo de caminho ficam ativos. Caminhos obstruídos têm até duas novas
-tentativas; depois o alvo fica bloqueado até Atualizar rota. Sem alvos pendentes,
-o controlador espera eventos em vez de fazer polling. Durante uma rota há
+tentativas; depois o alvo entra em espera de 6–30s e outros cidadãos são
+priorizados. A espera termina automaticamente ou por Atualizar rota. Sem
+alvos pendentes, o controlador espera eventos em vez de fazer polling. Durante uma rota há
 monitoramento a cada 0,3s para distância, movimento do NPC e cancelamento.
 
 VERIFICAÇÃO
-31 testes passaram em simulação determinística, incluindo os cenários acima;
+40 testes passaram em simulação determinística, incluindo os cenários acima;
 isso não substitui renderização, sinalização e execução reais do Roblox.
 A API nativa de ProximityPrompt foi conferida na documentação oficial:
 https://create.roblox.com/docs/reference/engine/classes/ProximityPrompt
 https://create.roblox.com/docs/reference/engine/classes/Path
 https://create.roblox.com/docs/reference/engine/classes/Humanoid
+
+CORREÇÃO DE ACOMPANHAMENTO 1.1.1
+Deslocamentos de mais de 2,5 studs atualizam o destino, com intervalo mínimo
+de 0,8s entre cálculos. Mover-se não conta como falha definitiva do cidadão.
+Após 2,4s sem progresso, a rota é recalculada com tentativas limitadas. Cada
+percurso tem orçamento total de 12–60s conforme distância e velocidade normal;
+se esgotado, o controlador deixa esse alvo em espera e escolhe outro.
+Waypoints já alcançados são pulados, e a posição também permite avançar
+quando MoveToFinished não chega. Eventos antigos são conferidos contra a
+posição atual, com tolerância à altura do avatar.
+Quando existem NPCs pendentes fora do raio, a busca é reavaliada a cada 1,5s.
+Novos NPCs antecipam um despertar agendado por cooldown. Quando todos já
+foram atendidos, não há esse timer de busca.
+
+A suíte de regressão da versão anterior falhou no novo cenário de NPC móvel.
+A versão corrigida passou em 40 cenários simulados. O teste no jogo continua
+necessário; não há uma sessão Roblox/Delta conectada a esta máquina.
