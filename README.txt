@@ -1,4 +1,4 @@
-NOX HUB 1.1.0 — Brazilian Government Simulator
+NOX HUB 1.1.1 — Brazilian Government Simulator
 
 Use o loader curto de loader.lua no Delta dentro do jogo.
 O script integrado completo permanece legível em nox.lua.
@@ -19,10 +19,15 @@ não são inventadas a partir de um nome de RemoteEvent.
 Outros recursos: biblioteca visual, pesquisa, perfis, diagnóstico, histórico
 local de apoio e marcador local de cidadão. Todos iniciam desligados.
 
-31 testes passaram na simulação; o código foi compilado com Luau CLI.
+40 testes passaram na simulação; o código foi compilado com Luau CLI.
 A execução e a renderização no Delta Android ainda dependem do teste real.
 NPCs já atendidos antes de ativar a NOX não podem ser reconhecidos sem
 um estado replicado do jogo, ainda não confirmado. Detalhes em AUTO_FAMA.txt.
 
 Identidade: universo 10770901530; lugar inicial 98218294109691.
 Executor informado: Delta Android 2.747.1486.
+
+Correção 1.1.1: acompanha o destino de NPCs em movimento; troca de cidadão
+quando não há progresso ou quando o prazo da rota se esgota. Caminhos falhos
+entram em espera temporária e são reavaliados automaticamente. A regra de
+uma tentativa por vida observada continua preservada.
