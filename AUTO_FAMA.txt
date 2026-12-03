@@ -1,0 +1,61 @@
+NOX HUB 1.1.0 — Auto Fama
+
+Abra Auto Fama e ative Andar e conversar automaticamente. O recurso começa
+desligado. O botão Inspecionar NPCs apresenta contagens reais de Models,
+Humanoids, ProximityPrompts e textos de ação encontrados no cliente.
+
+O percurso escolhe o cidadão disponível mais próximo dentro do raio de busca.
+Usa PathfindingService e Humanoid.MoveTo, respeitando o personagem normal,
+sem teleporte, mudanças de velocidade ou chamadas para remotos de ação.
+A interação usa InputHoldBegin/InputHoldEnd do ProximityPrompt existente,
+respeitando HoldDuration, Enabled, alcance e linha de visão. Só são aceitos
+prompts de conversa com ActionText Chat, Talk, Conversar, Converse ou
+Conversar com [...]. Esses mecanismos são detectados e validados em runtime,
+não confirmados como implementação interna do jogo apenas pela gravação.
+
+A existência e o caminho de SupportGained foram vistos no vídeo. Um ganho
+normal recebido enquanto o recurso está ativo é associado à instância do NPC.
+O painel só soma fama quando esse recebimento confirma a interação automática.
+
+REGRA DE REPETIÇÃO
+A identidade é a instância Model, não o nome. A tentativa é registrada antes
+do início da interação. Mesmo sem resposta, não há uma segunda tentativa
+naquela vida. Depois de segurar pelo tempo normal, espera até quatro segundos
+pela confirmação; sem ela, segue adiante e mantém o NPC excluído.
+Apenas uma transição de saúde observada de morto para vivo libera nova vida
+da mesma instância. NPCs novos com o mesmo nome têm identidade separada.
+Desligar e ligar não apaga as exclusões. Reexecutar enquanto a NOX anterior
+ainda estiver aberta transfere o registro pelo canal local de encerramento.
+Atualizar rota libera caminhos bloqueados; não apaga interações anteriores.
+Interações manuais observadas durante a ativação também excluem o cidadão.
+
+LIMITES QUE PRECISAM DE VALIDAÇÃO
+A automação não foi executada no Roblox/Delta real nesta máquina.
+Se o jogo usar ClickDetector, GUI própria, diálogo em várias etapas ou NPCs
+sem Humanoid, a integração não é presumida. O painel indicará ausência de
+prompts de conversa utilizáveis. Envie uma captura de Estado e Interação
+encontrada nessa aba para investigar; não é necessário enviar o código longo.
+
+Streaming que substitua um NPC vivo por uma instância diferente pode perder
+a identidade; falta um identificador estável por vida replicado pelo jogo.
+O registro local não sabe quais NPCs foram atendidos antes de ser ativado.
+Se uma morte e revivificação ocorrerem enquanto desligado e sem observação,
+a exclusão anterior é preservada conservadoramente. Encerrar completamente
+a NOX, trocar de servidor ou reiniciar o cliente perde a memória da sessão.
+Se o servidor recriar um NPC vivo com uma nova instância, isso pode parecer
+um cidadão novo; a gravação não comprova uma chave persistente para resolver.
+Fama/apoio oficial, regras e recompensas continuam sob controle do jogo.
+
+Desligar cancela rota, cálculo assíncrono, hold e timers. No máximo uma rota
+e um cálculo de caminho ficam ativos. Caminhos obstruídos têm até duas novas
+tentativas; depois o alvo fica bloqueado até Atualizar rota. Sem alvos pendentes,
+o controlador espera eventos em vez de fazer polling. Durante uma rota há
+monitoramento a cada 0,3s para distância, movimento do NPC e cancelamento.
+
+VERIFICAÇÃO
+31 testes passaram em simulação determinística, incluindo os cenários acima;
+isso não substitui renderização, sinalização e execução reais do Roblox.
+A API nativa de ProximityPrompt foi conferida na documentação oficial:
+https://create.roblox.com/docs/reference/engine/classes/ProximityPrompt
+https://create.roblox.com/docs/reference/engine/classes/Path
+https://create.roblox.com/docs/reference/engine/classes/Humanoid
