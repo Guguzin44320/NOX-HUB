@@ -1,4 +1,4 @@
--- NOX HUB 1.0.1 | readable, offline bundle
+-- NOX HUB 1.1.0 | readable, offline bundle
 -- Edit NOX_OPTIONS below before running. No loadstring or remote loader.
 local NOX_OPTIONS = {}
 local factories, cache, loading = {}, {}, {}
@@ -21,6 +21,7 @@ local Citizens = requireModule("game/Citizens")
 local Library = requireModule("ui/Library")
 local FileStorage = requireModule("adapters/FileStorage")
 local Identity = requireModule("game/Identity")
+local AutoFame = requireModule("game/AutoFame")
 local App = {}
 
 local function start(options, onScope)
@@ -36,8 +37,11 @@ local function start(options, onScope)
 
     -- A synchronous, client-local shutdown channel also works with deferred signal behavior.
     local previous=playerGui:FindFirstChild("NOXHubSession")
+    local inheritedLives
     if previous then
         assert(previous:IsA("BindableFunction") and previous:GetAttribute("NOXProtocol")==1,"NOX session name collision")
+        local snapshot=previous:Invoke("ExportLifeLedger")
+        if type(snapshot)=="table" then inheritedLives=snapshot end
         assert(previous:Invoke("Destroy")==true,"Previous NOX session did not acknowledge shutdown")
         if previous.Parent then previous:Destroy() end
     end
@@ -58,12 +62,19 @@ local function start(options, onScope)
     end)
     scope:Give(config)
     local session=Instance.new("BindableFunction");session.Name="NOXHubSession";session:SetAttribute("NOXProtocol",1)
-    session.OnInvoke=function(command) if command=="Destroy" then scope:Destroy();return true end;return false end
+    local autoFame
+    session.OnInvoke=function(command)
+        if command=="Destroy" then scope:Destroy();return true end
+        if command=="ExportLifeLedger" and autoFame then return autoFame.ledger:Export() end
+        return false
+    end
     scope:Give(session);scope:Give(function() session.OnInvoke=nil end);session.Parent=playerGui
-    local services={Players=players,PlayerGui=playerGui,Workspace=game:GetService("Workspace"),ReplicatedStorage=game:GetService("ReplicatedStorage")}
+    local services={Players=players,PlayerGui=playerGui,Workspace=game:GetService("Workspace"),ReplicatedStorage=game:GetService("ReplicatedStorage"),PathfindingService=game:GetService("PathfindingService")}
     local campaign=Campaign.new(services,config,onError);scope:Give(campaign)
     local citizens=Citizens.new(services,config,onError);scope:Give(citizens)
-    local self={scope=scope,config=config,diagnostics=diagnostics,campaign=campaign,citizens=citizens,Version="1.0.1"}
+    autoFame=AutoFame.new(services,config,onError);scope:Give(autoFame)
+    autoFame.ledger:Import(inheritedLives);inheritedLives=nil
+    local self={scope=scope,config=config,diagnostics=diagnostics,campaign=campaign,citizens=citizens,autoFame=autoFame,Version="1.1.0"}
     function self:Destroy()
         if not scope.alive then return end
         scope:Destroy()
@@ -108,8 +119,35 @@ local function start(options, onScope)
             support:Set(tostring(snapshot.total).." em "..snapshot.count.." eventos · "..snapshot.unique.." nomes distintos",true)
         end
         track(page.scope,campaign.Changed,refresh);refresh()
+        page:Button("home.auto","Percorrer cidadãos automaticamente","Abrir Auto Fama",function() window:Navigate("auto") end)
         page:Button("home.campaign","Acompanhar campanha","Abrir campanha",function() window:Navigate("campaign") end)
         page:Button("home.help","Reabertura","Minimizar janela",function() window:Minimize(true) end)
+    end)
+    window:RegisterPage("auto","Auto Fama","citizens",function(page)
+        page:Section("Um NPC por vez","Caminha até os cidadãos e tenta conversar uma vez por vida observada. Só contabiliza fama confirmada pelo jogo. Não repete a tentativa sem confirmação.")
+        local toggle=page:Toggle("auto.enable","Andar e conversar automaticamente",autoFame.feature.state=="on",function(value)
+            if value and window.controls["auto.inspection"] then window.controls["auto.inspection"]:Set(autoFame:Inspect(),true) end
+            setFeature(autoFame.feature,value)
+        end)
+        bindFeature(toggle,autoFame.feature)
+        local status=page:Status("auto.status","Estado",autoFame.state)
+        local totals=page:Status("auto.totals","Interações nesta sessão","")
+        local last=page:Status("auto.last","Último resultado",autoFame.last)
+        local inspection=page:Status("auto.inspection","Interação encontrada","Use Inspecionar NPCs para verificar Humanoids e prompts de conversa.")
+        page:Button("auto.inspect","Compatibilidade do jogo","Inspecionar NPCs",function() inspection:Set(autoFame:Inspect(),true) end)
+        bindConfig(page:Slider("auto.radius","Raio de busca em studs",50,2000,50,config:Get("autoRadius"),configCallback("autoRadius")),"autoRadius")
+        bindConfig(page:Slider("auto.interval","Pausa entre cidadãos em segundos",0.3,3,0.1,config:Get("autoInterval"),configCallback("autoInterval")),"autoInterval")
+        page:Button("auto.retry","Recalcular caminhos bloqueados","Atualizar rota",function()
+            if autoFame.feature.state~="on" then window:Notify("Ative Auto Fama para atualizar a rota");return end
+            autoFame:RetryPaths();window:Notify("Rotas liberadas para novo cálculo; NPCs já atendidos continuam excluídos")
+        end)
+        page:Status("auto.identity","Regra de repetição","NPCs com o mesmo nome são tratados separadamente. Reexecutar com a NOX aberta preserva as exclusões. Encerrar totalmente ou trocar a instância por streaming pode perder essa identificação.")
+        local function refresh()
+            status:Set(autoFame.state,true)
+            totals:Set(autoFame.attempts.." tentativas · "..autoFame.confirmed.." confirmadas · "..autoFame.fame.." fama · "..autoFame.unconfirmed.." sem confirmação",true)
+            last:Set(autoFame.last,true)
+        end
+        track(page.scope,autoFame.Changed,refresh);refresh()
     end)
     window:RegisterPage("campaign","Campanha","campaign",function(page)
         page:Section("Apoio e conversas","Observa apenas SupportGained recebido pelo cliente. A contagem começa ao ativar; não representa o total oficial ou a missão do servidor.")
@@ -201,7 +239,7 @@ local function start(options, onScope)
         local function refresh()
             local stats=Scope.Stats()
             resources:Set(stats.scopes.." escopos · "..stats.resources.." recursos · "..math.floor(os.clock()-diagnostics.started).."s",true)
-            dependency:Set("Campanha: "..campaign.feature.state.." · Cidadãos: "..citizens.feature.state,true)
+            dependency:Set("Auto Fama: "..autoFame.feature.state.." · Campanha: "..campaign.feature.state.." · Cidadãos: "..citizens.feature.state,true)
             local entry=diagnostics.entries[#diagnostics.entries]
             errors:Set(entry and (entry.source..": "..entry.message:sub(1,170)) or "Nenhum erro registrado",true)
         end
@@ -214,6 +252,12 @@ local function start(options, onScope)
         end)
     end)
     local searchIndex={
+        {"auto","auto.enable","Andar e conversar automaticamente","auto fama farm npc cidadãos"},
+        {"auto","auto.status","Estado da automação","rota fama"},
+        {"auto","auto.inspect","Inspecionar NPCs","diagnóstico chat prompt humanoid"},
+        {"auto","auto.radius","Raio de busca","distância alcance"},
+        {"auto","auto.interval","Pausa entre cidadãos","intervalo"},
+        {"auto","auto.retry","Atualizar rota","caminho bloqueado"},
         {"home","home.place","Experiência atual","placeid versão jogo"},
         {"home","home.support","Resumo de apoio","sessão"},
         {"campaign","campaign.observe","Registrar apoio recebido","campanha supportgained monitorar"},
@@ -310,6 +354,8 @@ local schema = {
     markerDistance = { default = 150, kind = "number", min = 20, max = 500 },
     reopenKey = { default = "RightShift", kind = "string", maxLength = 40 },
     logLimit = { default = 60, kind = "number", min = 10, max = 100 },
+    autoRadius = { default = 750, kind = "number", min = 50, max = 2000 },
+    autoInterval = { default = 0.7, kind = "number", min = 0.3, max = 3 },
 }
 local function valid(key, value, validator)
     local rule = schema[key]
@@ -569,6 +615,19 @@ function Scope:Delay(seconds, callback)
     return function() release() end
 end
 
+function Scope:Spawn(callback)
+    if not self.alive then return end
+    local thread, release
+    thread = task.defer(function()
+        if self.alive then callback() end
+        if release then release(false) end
+    end)
+    release = self:Give(thread, function(value)
+        if value ~= coroutine.running() and coroutine.status(value) ~= "dead" then task.cancel(value) end
+    end)
+    return function() release() end
+end
+
 function Scope:Destroy()
     if not self.alive then return end
     self.alive = false
@@ -624,6 +683,365 @@ function Signal:Destroy()
     table.clear(self.listeners)
 end
 return Signal
+
+end
+
+factories["game/AutoFame"] = function()
+local Feature = requireModule("core/Feature")
+local Signal = requireModule("core/Signal")
+local Resolver = requireModule("core/Resolver")
+local LifeLedger = requireModule("game/LifeLedger")
+local AutoFame = {}
+AutoFame.__index = AutoFame
+
+local function isConversation(prompt)
+    local action = string.lower(prompt.ActionText):match("^%s*(.-)%s*$")
+    return action == "chat" or action == "talk" or action == "conversar"
+        or action == "converse" or action:match("^conversar com ") ~= nil
+end
+local function promptPosition(prompt)
+    local parent = prompt.Parent
+    if not parent then return nil end
+    if parent:IsA("Attachment") then return parent.WorldPosition end
+    if parent:IsA("BasePart") then return parent.Position end
+    if parent:IsA("Model") and parent.PrimaryPart then return parent.PrimaryPart.Position end
+    return nil
+end
+local function scan(root, callback)
+    -- One initial traversal per NPC; later additions/removals use engine events.
+    local stack = { root }
+    while #stack > 0 do
+        local node = table.remove(stack)
+        callback(node)
+        for _, child in ipairs(node:GetChildren()) do table.insert(stack, child) end
+    end
+end
+function AutoFame.new(services, config, onError)
+    local self = setmetatable({ services = services, config = config, ledger = LifeLedger.new(),
+        Changed = Signal.new(), records = {}, state = "Desligado", last = "Nenhuma interação",
+        attempts = 0, confirmed = 0, fame = 0, unconfirmed = 0, activeScope = nil, wake = nil }, AutoFame)
+    function self:Publish(message)
+        if message then self.state = message end
+        self.Changed:Fire()
+    end
+    self.feature = Feature.new("auto-fame", function(scope, guard)
+        local folder = Resolver.Find(services.Workspace, {"NPCs"})
+        local remote = Resolver.Find(services.ReplicatedStorage, {"Remotes","SupportGained"}, "RemoteEvent")
+        if not folder then return false, "Workspace.NPCs indisponível. Aguarde o mapa carregar." end
+        if not remote then return false, "SupportGained indisponível: falta confirmação real do apoio." end
+        self.activeScope = scope
+        local player = services.Players.LocalPlayer
+        local route, scheduled, characterScope, choose, schedule
+        local function characterParts()
+            local character = player.Character
+            local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+            local root = character and character:FindFirstChild("HumanoidRootPart")
+            if humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then return character, humanoid, root end
+            return nil
+        end
+        local function cancelRoute()
+            if route then local old = route; route = nil; old.scope:Destroy() end
+        end
+        scope:Give(function()
+            cancelRoute(); self.activeScope = nil; self.wake = nil
+            table.clear(self.records); self:Publish("Desligado · operações interrompidas")
+        end)
+        local function getPrompt(entry)
+            for prompt in pairs(entry.prompts) do
+                if prompt.Parent and prompt.Enabled and isConversation(prompt) and prompt.MaxActivationDistance > 0
+                    and promptPosition(prompt) then return prompt end
+            end
+            return nil
+        end
+        local function valid(entry)
+            return entry.model.Parent == folder and entry.humanoid and entry.humanoid.Parent == entry.model
+                and entry.humanoid.Health > 0
+        end
+        local function finish(current, outcome, blocked)
+            if route ~= current then return end
+            if blocked then current.entry.blocked = true end
+            self.last = outcome; route = nil; current.scope:Destroy()
+            self:Publish(outcome); schedule(config:Get("autoInterval"))
+        end
+        local function inRange(entry, prompt, character, root)
+            if not valid(entry) or not prompt.Parent or not prompt:IsDescendantOf(entry.model) or not prompt.Enabled then return false end
+            local destination = promptPosition(prompt)
+            if not destination or (root.Position - destination).Magnitude > math.max(0.25,prompt.MaxActivationDistance - 0.75) then return false end
+            if prompt.RequiresLineOfSight then
+                local camera = services.Workspace.CurrentCamera
+                if not camera then return false end
+                local params = RaycastParams.new()
+                params.FilterType = Enum.RaycastFilterType.Exclude; params.FilterDescendantsInstances = { character }
+                local origin = camera.CFrame.Position
+                local hit = services.Workspace:Raycast(origin, destination - origin, params)
+                if hit and hit.Instance and not hit.Instance:IsDescendantOf(entry.model) then return false end
+            end
+            return true
+        end
+        local function activate(current, character, humanoid, root)
+            if route ~= current or current.phase ~= "walking" then return end
+            if not inRange(current.entry,current.prompt,character,root) then return end
+            local life = self.ledger:Claim(current.entry.model)
+            if not life then finish(current,"NPC já atendido nesta vida",false); return end
+            current.life = life; current.phase = "holding"; self.attempts += 1
+            humanoid:Move(Vector3.new(0,0,0),false)
+            self:Publish("Interagindo uma vez: "..current.entry.model.Name)
+            local holding = true
+            local function release()
+                if not holding then return end
+                holding = false
+                if current.prompt.Parent then current.prompt:InputHoldEnd() end
+            end
+            current.scope:Give(release)
+            -- Native input, respecting the real HoldDuration. No forced prompt firing.
+            current.prompt:InputHoldBegin()
+            current.scope:Delay(math.max(0.1,current.prompt.HoldDuration + 0.1),guard(function()
+                release()
+                if route ~= current then return end
+                current.phase = "waiting"
+                self:Publish("Aguardando fama: "..current.entry.model.Name)
+                current.scope:Delay(4,guard(function()
+                    self.unconfirmed += 1
+                    finish(current,"Sem confirmação: "..current.entry.model.Name.." · não será repetido nesta vida",false)
+                end))
+            end))
+        end
+        local function startRoute(entry, prompt, character, humanoid, root)
+            local current = { entry = entry, prompt = prompt, phase = "walking", scope = scope:Child(), replans = 0 }
+            route = current
+            current.scope:Give(function()
+                if humanoid.Parent then humanoid:Move(Vector3.new(0,0,0),false) end
+            end)
+            local plan, planScope, waypointIndex = nil, nil, 1
+            plan = function()
+                if route ~= current then return end
+                if planScope then planScope:Destroy() end
+                planScope = current.scope:Child()
+                if not valid(entry) or player.Character ~= character then finish(current,"Alvo ou personagem indisponível",false); return end
+                if inRange(entry,prompt,character,root) then activate(current,character,humanoid,root); return end
+                local position = promptPosition(prompt)
+                if not position then finish(current,"Interação removida",false); return end
+                current.goal = position
+                self:Publish("Andando até "..entry.model.Name)
+                local thisPlan = planScope
+                thisPlan:Spawn(guard(function()
+                    local path = services.PathfindingService:CreatePath({AgentCanJump=true,WaypointSpacing=4})
+                    thisPlan:Give(path)
+                    -- Stop a little before the NPC, at the character's walking height.
+                    local delta = Vector3.new(root.Position.X-position.X,0,root.Position.Z-position.Z)
+                    local standOff = math.min(3,prompt.MaxActivationDistance * 0.45)
+                    local npcRoot=entry.humanoid.RootPart or entry.model.PrimaryPart
+                    local walkingHeight=(npcRoot and npcRoot:IsA("BasePart")) and npcRoot.Position.Y or position.Y
+                    local goal = Vector3.new(position.X,walkingHeight,position.Z)
+                    if delta.Magnitude > 0.05 then goal += delta.Unit * standOff end
+                    local ok,err = pcall(path.ComputeAsync,path,root.Position,goal)
+                    if not thisPlan.alive or route ~= current then return end
+                    if not ok then finish(current,"Falha de rota: "..tostring(err):sub(1,100),true); return end
+                    if path.Status ~= Enum.PathStatus.Success then finish(current,"Sem caminho até "..entry.model.Name,true); return end
+                    local points = path:GetWaypoints()
+                    if #points == 0 then finish(current,"Rota vazia: "..entry.model.Name,true); return end
+                    local timeoutCancel, step
+                    local function retry(reason)
+                        if route ~= current or current.phase ~= "walking" then return end
+                        if current.replans >= 2 then finish(current,reason,true); return end
+                        current.replans += 1; plan()
+                    end
+                    step = function()
+                        if route ~= current or current.phase ~= "walking" then return end
+                        if timeoutCancel then timeoutCancel(); timeoutCancel = nil end
+                        if inRange(entry,prompt,character,root) then activate(current,character,humanoid,root); return end
+                        if waypointIndex > #points then retry("NPC fora de alcance após caminhar"); return end
+                        local point = points[waypointIndex]
+                        if point.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
+                        -- Timeout is bounded and each MoveTo has one listener, owned by this plan.
+                        timeoutCancel = thisPlan:Delay(7,guard(function() retry("Caminhada bloqueada") end))
+                        humanoid:MoveTo(point.Position)
+                    end
+                    waypointIndex = 1
+                    thisPlan:Connect(humanoid.MoveToFinished,guard(function(reached)
+                        if current.phase ~= "walking" then return end
+                        if reached then waypointIndex += 1; step() else retry("Caminhada não concluída") end
+                    end))
+                    thisPlan:Connect(path.Blocked,guard(function(index)
+                        if index >= waypointIndex then retry("Rota obstruída") end
+                    end))
+                    step()
+                end))
+            end
+            plan()
+            local function monitor()
+                if route ~= current then return end
+                local state = self.ledger.entries[entry.model]
+                if not valid(entry) or player.Character ~= character or humanoid.Health <= 0 then finish(current,"Caminhada cancelada: personagem ou NPC indisponível",false); return end
+                if current.phase == "walking" then
+                    if state and state.attempted then finish(current,"NPC já recebeu interação nesta vida",false); return end
+                    if not prompt.Parent or not prompt.Enabled then finish(current,"Interação indisponível",false); return end
+                    if inRange(entry,prompt,character,root) then activate(current,character,humanoid,root)
+                    else
+                        local nextPosition = promptPosition(prompt)
+                        if nextPosition and current.goal and (nextPosition-current.goal).Magnitude > 8 then
+                            if current.replans >= 2 then finish(current,"NPC se afastou da rota",true); return end
+                            current.replans += 1; plan()
+                        end
+                    end
+                elseif current.phase == "holding" and not inRange(entry,prompt,character,root) then
+                    finish(current,"Interação interrompida · sem repetir nesta vida",false); return
+                end
+                if route == current and current.phase ~= "waiting" then current.scope:Delay(0.3,guard(monitor)) end
+            end
+            if route == current then current.scope:Delay(0.3,guard(monitor)) end
+        end
+        choose = function()
+            scheduled = nil
+            if not scope.alive or route then return end
+            local character,humanoid,root = characterParts()
+            if not character then self:Publish("Aguardando personagem vivo"); return end
+            local nearest,chosen,distance = nil,nil,config:Get("autoRadius")
+            local alive,interactions,pending = 0,0,0
+            for _,entry in pairs(self.records) do
+                if valid(entry) then
+                    alive += 1
+                    local state = self.ledger:Observe(entry.model,true)
+                    local prompt = getPrompt(entry)
+                    if prompt then
+                        interactions += 1
+                        if not state.attempted and not entry.blocked then
+                            pending += 1
+                            local range = (root.Position-promptPosition(prompt)).Magnitude
+                            if range <= distance then nearest=entry; chosen=prompt; distance=range end
+                        end
+                    end
+                end
+            end
+            if nearest then startRoute(nearest,chosen,character,humanoid,root)
+            elseif interactions == 0 then self:Publish("Sem ProximityPrompt de conversa utilizável · use Inspecionar NPCs")
+            elseif pending > 0 then self:Publish("NPCs fora do raio configurado · aumente o raio ou atualize a rota")
+            else self:Publish("Sem NPCs pendentes · aguardando novos NPCs ou nova vida observada") end
+        end
+        schedule = function(delay)
+            if not scope.alive or route or scheduled then return end
+            scheduled = scope:Delay(delay or 0.1,guard(choose))
+        end
+        self.wake = function(retryPaths)
+            if retryPaths then for _,entry in pairs(self.records) do entry.blocked=false end end
+            schedule(0.1)
+        end
+        local function remove(model)
+            local entry = self.records[model]
+            if not entry then return end
+            if route and route.entry == entry then finish(route,"NPC removido do mapa",false) end
+            self.records[model] = nil; entry.scope:Destroy(); schedule(0.1)
+        end
+        local function add(model)
+            if not model:IsA("Model") or self.records[model] then return end
+            local entry = { model=model,scope=scope:Child(),prompts={},promptScopes={},blocked=false }
+            self.records[model] = entry
+            local humanoidScope
+            local function bindHumanoid()
+                local humanoid = model:FindFirstChildOfClass("Humanoid")
+                if humanoid == entry.humanoid then return end
+                if humanoidScope then humanoidScope:Destroy() end
+                entry.humanoid = humanoid; humanoidScope = entry.scope:Child()
+                if humanoid then
+                    local function health()
+                        self.ledger:Observe(model,humanoid.Health>0)
+                        if humanoid.Health<=0 and route and route.entry==entry then finish(route,"NPC morreu",false) end
+                        if humanoid.Health>0 then entry.blocked=false; schedule(0.1) end
+                    end
+                    humanoidScope:Connect(humanoid.HealthChanged,guard(health)); health()
+                end
+            end
+            local function addObject(object)
+                if not object:IsA("ProximityPrompt") or entry.prompts[object] then return end
+                entry.prompts[object] = true
+                local listenerScope = entry.scope:Child(); entry.promptScopes[object] = listenerScope
+                for _,property in ipairs({"Enabled","ActionText","MaxActivationDistance"}) do
+                    listenerScope:Connect(object:GetPropertyChangedSignal(property),guard(function() schedule(0.1) end))
+                end
+                schedule(0.1)
+            end
+            entry.scope:Connect(model.DescendantAdded,guard(addObject))
+            entry.scope:Connect(model.DescendantRemoving,guard(function(object)
+                entry.prompts[object] = nil
+                if entry.promptScopes[object] then entry.promptScopes[object]:Destroy();entry.promptScopes[object]=nil end
+                schedule(0.1)
+            end))
+            entry.scope:Connect(model.ChildAdded,guard(bindHumanoid))
+            entry.scope:Connect(model.ChildRemoved,guard(bindHumanoid))
+            scan(model,addObject); bindHumanoid(); schedule(0.1)
+        end
+        scope:Connect(folder.ChildAdded,guard(add)); scope:Connect(folder.ChildRemoved,guard(remove))
+        for _,model in ipairs(folder:GetChildren()) do add(model) end
+        scope:Connect(folder.AncestryChanged,guard(function() if not folder:IsDescendantOf(services.Workspace) then self.feature:SetEnabled(false) end end))
+        scope:Connect(remote.AncestryChanged,guard(function() if not remote:IsDescendantOf(services.ReplicatedStorage) then self.feature:SetEnabled(false) end end))
+        scope:Connect(remote.OnClientEvent,guard(function(amount,npc)
+            if type(amount)~="number" or amount~=amount or amount<=0 or amount>1000000 or typeof(npc)~="Instance" then return end
+            local model=npc
+            while model and model.Parent~=folder do model=model.Parent end
+            local entry=model and self.records[model]
+            if not entry or not valid(entry) then return end
+            self.ledger:Observe(model,true)
+            if route and route.entry==entry and route.life and self.ledger:Confirm(model,route.life) then
+                self.confirmed += 1; self.fame += amount
+                finish(route,"Fama confirmada: "..model.Name.." +"..amount,false)
+            else
+                -- Normal manual interactions also exclude that living NPC from the route.
+                self.ledger:MarkReceived(model)
+                if route and route.entry==entry then finish(route,"NPC já atendido manualmente",false) end
+            end
+        end))
+        local function watchCharacter(character)
+            cancelRoute()
+            if characterScope then characterScope:Destroy() end
+            characterScope=scope:Child()
+            if character then
+                local bound
+                local function bind()
+                    local humanoid=character:FindFirstChildOfClass("Humanoid")
+                    if humanoid and humanoid~=bound then
+                        bound=humanoid
+                        characterScope:Connect(humanoid.Died,guard(function() cancelRoute();self:Publish("Aguardando respawn") end))
+                    end
+                    schedule(0.1)
+                end
+                characterScope:Connect(character.ChildAdded,guard(bind));bind()
+            end
+            schedule(0.1)
+        end
+        scope:Connect(player.CharacterAdded,guard(watchCharacter))
+        scope:Connect(player.CharacterRemoving,guard(function() cancelRoute();self:Publish("Aguardando respawn") end))
+        scope:Connect(config.Changed,guard(function(key) if key=="autoRadius" then schedule(0.1) end end))
+        watchCharacter(player.Character); self:Publish("Preparando percurso"); schedule(0.1)
+        return true
+    end,onError)
+    return self
+end
+
+function AutoFame:Inspect()
+    local folder=Resolver.Find(self.services.Workspace,{"NPCs"})
+    if not folder then return "NPCs indisponíveis" end
+    local models,humanoids,prompts,conversations=0,0,0,0
+    local actions={}
+    for _,model in ipairs(folder:GetChildren()) do
+        if model:IsA("Model") then
+            models+=1
+            if model:FindFirstChildOfClass("Humanoid") then humanoids+=1 end
+            scan(model,function(object)
+                if object:IsA("ProximityPrompt") then
+                    prompts+=1
+                    if isConversation(object) then conversations+=1 end
+                    if #actions<4 then table.insert(actions,object.ActionText:sub(1,40)) end
+                end
+            end)
+        end
+    end
+    return models.." NPCs · "..humanoids.." Humanoids · "..prompts.." prompts · "..conversations.." de conversa. Ações: "..table.concat(actions,", ")
+end
+function AutoFame:RetryPaths() if self.wake then self.wake(true) end end
+function AutoFame:Destroy()
+    self.feature:Destroy();self.ledger:Destroy();self.Changed:Destroy();table.clear(self.records)
+end
+return AutoFame
 
 end
 
@@ -790,6 +1208,65 @@ return {
 
 end
 
+factories["game/LifeLedger"] = function()
+-- Session-local, weak-key identity. Names are never used to deduplicate entities.
+local LifeLedger = {}
+LifeLedger.__index = LifeLedger
+function LifeLedger.new()
+    return setmetatable({ entries = setmetatable({}, { __mode = "k" }) }, LifeLedger)
+end
+function LifeLedger:Observe(entity, alive)
+    local state = self.entries[entity]
+    if not state then
+        state = { life = 1, alive = alive, attempted = false, confirmed = false }
+        self.entries[entity] = state
+    elseif not state.alive and alive then
+        state.life += 1
+        state.attempted = false; state.confirmed = false
+    end
+    state.alive = alive
+    return state
+end
+function LifeLedger:Claim(entity)
+    local state = self.entries[entity]
+    if not state or not state.alive or state.attempted then return nil end
+    state.attempted = true
+    return state.life
+end
+function LifeLedger:Confirm(entity, life)
+    local state = self.entries[entity]
+    if not state or not state.alive or state.life ~= life or not state.attempted or state.confirmed then return false end
+    state.confirmed = true
+    return true
+end
+function LifeLedger:MarkReceived(entity)
+    local state = self.entries[entity]
+    if state and state.alive then state.attempted = true; state.confirmed = true end
+end
+function LifeLedger:Export()
+    local result={}
+    for entity,state in pairs(self.entries) do
+        if typeof(entity)=="Instance" and entity.Parent then
+            table.insert(result,{entity=entity,life=state.life,alive=state.alive,attempted=state.attempted,confirmed=state.confirmed})
+        end
+    end
+    return result
+end
+function LifeLedger:Import(snapshot)
+    if type(snapshot)~="table" then return end
+    for _,item in ipairs(snapshot) do
+        if type(item)=="table" and typeof(item.entity)=="Instance" and item.entity:IsA("Model") and item.entity.Parent
+            and type(item.life)=="number" and item.life==item.life and item.life>=1 and item.life<=1000000000
+            and item.life%1==0 and type(item.alive)=="boolean" and type(item.attempted)=="boolean" and type(item.confirmed)=="boolean" then
+            self.entries[item.entity]={life=item.life,alive=item.alive,attempted=item.attempted,confirmed=item.confirmed}
+        end
+    end
+end
+function LifeLedger:Destroy() table.clear(self.entries) end
+return LifeLedger
+
+end
+
 factories["ui/Icons"] = function()
 -- Small native vector icons; no HTTP assets, icon fonts or third-party library.
 local Icons = {}
@@ -846,7 +1323,7 @@ factories["ui/Library"] = function()
 local Scope = requireModule("core/Scope")
 local Theme = requireModule("ui/Theme")
 local Icons = requireModule("ui/Icons")
-local Library = { Version = "1.0.1" }
+local Library = { Version = "1.1.0" }
 local Window = {}; Window.__index = Window
 local Page = {}; Page.__index = Page
 local Control = {}; Control.__index = Control
