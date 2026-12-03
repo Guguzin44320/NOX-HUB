@@ -1,4 +1,4 @@
--- NOX HUB 1.1.0 | readable, offline bundle
+-- NOX HUB 1.1.1 | readable, offline bundle
 -- Edit NOX_OPTIONS below before running. No loadstring or remote loader.
 local NOX_OPTIONS = {}
 local factories, cache, loading = {}, {}, {}
@@ -74,7 +74,7 @@ local function start(options, onScope)
     local citizens=Citizens.new(services,config,onError);scope:Give(citizens)
     autoFame=AutoFame.new(services,config,onError);scope:Give(autoFame)
     autoFame.ledger:Import(inheritedLives);inheritedLives=nil
-    local self={scope=scope,config=config,diagnostics=diagnostics,campaign=campaign,citizens=citizens,autoFame=autoFame,Version="1.1.0"}
+    local self={scope=scope,config=config,diagnostics=diagnostics,campaign=campaign,citizens=citizens,autoFame=autoFame,Version="1.1.1"}
     function self:Destroy()
         if not scope.alive then return end
         scope:Destroy()
@@ -731,7 +731,7 @@ function AutoFame.new(services, config, onError)
         if not remote then return false, "SupportGained indisponível: falta confirmação real do apoio." end
         self.activeScope = scope
         local player = services.Players.LocalPlayer
-        local route, scheduled, characterScope, choose, schedule
+        local route, scheduled, scheduledAt, characterScope, choose, schedule
         local function characterParts()
             local character = player.Character
             local humanoid = character and character:FindFirstChildOfClass("Humanoid")
@@ -759,7 +759,10 @@ function AutoFame.new(services, config, onError)
         end
         local function finish(current, outcome, blocked)
             if route ~= current then return end
-            if blocked then current.entry.blocked = true end
+            if blocked then
+                current.entry.failedRoutes=(current.entry.failedRoutes or 0)+1
+                current.entry.retryAt=os.clock()+math.min(30,4+current.entry.failedRoutes*2)
+            end
             self.last = outcome; route = nil; current.scope:Destroy()
             self:Publish(outcome); schedule(config:Get("autoInterval"))
         end
@@ -807,14 +810,39 @@ function AutoFame.new(services, config, onError)
             end))
         end
         local function startRoute(entry, prompt, character, humanoid, root)
-            local current = { entry = entry, prompt = prompt, phase = "walking", scope = scope:Child(), replans = 0 }
+            local current = { entry = entry, prompt = prompt, phase = "walking", scope = scope:Child(),
+                failures = 0, lastPlanAt = -math.huge, progressAt = os.clock(), progressPosition = root.Position }
             route = current
             current.scope:Give(function()
                 if humanoid.Parent then humanoid:Move(Vector3.new(0,0,0),false) end
             end)
-            local plan, planScope, waypointIndex = nil, nil, 1
+            local plan, planScope, waypointIndex, requestPlan = nil, nil, 1, nil
+            local function atWaypoint(position)
+                local delta=root.Position-position
+                local height=math.max(4,(humanoid.HipHeight or 2)+root.Size.Y*0.5+1)
+                return delta.X*delta.X+delta.Z*delta.Z<=6.25 and math.abs(delta.Y)<=height
+            end
+            local initialDistance=(root.Position-promptPosition(prompt)).Magnitude
+            local budget=math.clamp(initialDistance/math.max(1,humanoid.WalkSpeed or 16)*2+8,12,60)
+            current.scope:Delay(budget,guard(function()
+                if route==current and current.phase=="walking" then finish(current,"Alvo demorou a ser alcançado; seguindo para outro cidadão",true) end
+            end))
+            requestPlan=function(reason, movingTarget)
+                if route~=current or current.phase~="walking" or current.queuedPlan then return end
+                if not movingTarget then
+                    current.failures+=1
+                    if current.failures>2 then finish(current,reason.."; seguindo para outro cidadão",true);return end
+                end
+                -- Motion invalidates a destination, not the NPC's eligibility. Rate-limit
+                -- replanning so moving citizens cannot create concurrent path computations.
+                local delay=math.max(0.05,0.8-(os.clock()-current.lastPlanAt))
+                current.queuedPlan=current.scope:Delay(delay,guard(function()
+                    current.queuedPlan=nil
+                    if route==current and current.phase=="walking" then plan() end
+                end))
+            end
             plan = function()
-                if route ~= current then return end
+                if route ~= current or current.phase~="walking" then return end
                 if planScope then planScope:Destroy() end
                 planScope = current.scope:Child()
                 if not valid(entry) or player.Character ~= character then finish(current,"Alvo ou personagem indisponível",false); return end
@@ -822,8 +850,12 @@ function AutoFame.new(services, config, onError)
                 local position = promptPosition(prompt)
                 if not position then finish(current,"Interação removida",false); return end
                 current.goal = position
+                current.lastPlanAt=os.clock();current.computing=true;current.advance=nil;current.waypoint=nil
                 self:Publish("Andando até "..entry.model.Name)
                 local thisPlan = planScope
+                local computeTimeout=thisPlan:Delay(5,guard(function()
+                    if route==current and current.computing then finish(current,"Cálculo de caminho sem resposta; seguindo para outro cidadão",true) end
+                end))
                 thisPlan:Spawn(guard(function()
                     local path = services.PathfindingService:CreatePath({AgentCanJump=true,WaypointSpacing=4})
                     thisPlan:Give(path)
@@ -836,34 +868,42 @@ function AutoFame.new(services, config, onError)
                     if delta.Magnitude > 0.05 then goal += delta.Unit * standOff end
                     local ok,err = pcall(path.ComputeAsync,path,root.Position,goal)
                     if not thisPlan.alive or route ~= current then return end
+                    computeTimeout();current.computing=false
                     if not ok then finish(current,"Falha de rota: "..tostring(err):sub(1,100),true); return end
                     if path.Status ~= Enum.PathStatus.Success then finish(current,"Sem caminho até "..entry.model.Name,true); return end
                     local points = path:GetWaypoints()
                     if #points == 0 then finish(current,"Rota vazia: "..entry.model.Name,true); return end
                     local timeoutCancel, step
-                    local function retry(reason)
-                        if route ~= current or current.phase ~= "walking" then return end
-                        if current.replans >= 2 then finish(current,reason,true); return end
-                        current.replans += 1; plan()
-                    end
                     step = function()
-                        if route ~= current or current.phase ~= "walking" then return end
+                        if not thisPlan.alive or route ~= current or current.phase ~= "walking" then return end
                         if timeoutCancel then timeoutCancel(); timeoutCancel = nil end
                         if inRange(entry,prompt,character,root) then activate(current,character,humanoid,root); return end
-                        if waypointIndex > #points then retry("NPC fora de alcance após caminhar"); return end
+                        -- The first waypoint is usually under the player. Do not wait
+                        -- for a MoveToFinished event for a point already reached.
+                        while waypointIndex<=#points and atWaypoint(points[waypointIndex].Position) do waypointIndex+=1 end
+                        if waypointIndex > #points then
+                            current.waypoint=nil
+                            local latest=promptPosition(prompt)
+                            requestPlan("NPC fora de alcance após caminhar",latest and (latest-current.goal).Magnitude>2)
+                            return
+                        end
                         local point = points[waypointIndex]
+                        current.waypoint=point.Position;current.issuedAt=os.clock()
                         if point.Action == Enum.PathWaypointAction.Jump then humanoid.Jump = true end
                         -- Timeout is bounded and each MoveTo has one listener, owned by this plan.
-                        timeoutCancel = thisPlan:Delay(7,guard(function() retry("Caminhada bloqueada") end))
+                        timeoutCancel = thisPlan:Delay(6,guard(function() requestPlan("Caminhada bloqueada",false) end))
                         humanoid:MoveTo(point.Position)
                     end
                     waypointIndex = 1
+                    current.advance=step
                     thisPlan:Connect(humanoid.MoveToFinished,guard(function(reached)
-                        if current.phase ~= "walking" then return end
-                        if reached then waypointIndex += 1; step() else retry("Caminhada não concluída") end
+                        if current.phase ~= "walking" or not thisPlan.alive or not current.waypoint then return end
+                        -- A completion from a cancelled MoveTo may arrive after replanning.
+                        -- Check position before advancing; false notifications use the watchdog.
+                        if reached and atWaypoint(current.waypoint) then waypointIndex += 1;step() end
                     end))
                     thisPlan:Connect(path.Blocked,guard(function(index)
-                        if index >= waypointIndex then retry("Rota obstruída") end
+                        if index >= waypointIndex then requestPlan("Rota obstruída",false) end
                     end))
                     step()
                 end))
@@ -878,10 +918,19 @@ function AutoFame.new(services, config, onError)
                     if not prompt.Parent or not prompt.Enabled then finish(current,"Interação indisponível",false); return end
                     if inRange(entry,prompt,character,root) then activate(current,character,humanoid,root)
                     else
+                        if (root.Position-current.progressPosition).Magnitude>=0.75 then
+                            current.progressPosition=root.Position;current.progressAt=os.clock()
+                        end
                         local nextPosition = promptPosition(prompt)
-                        if nextPosition and current.goal and (nextPosition-current.goal).Magnitude > 8 then
-                            if current.replans >= 2 then finish(current,"NPC se afastou da rota",true); return end
-                            current.replans += 1; plan()
+                        if not current.computing then
+                            if nextPosition and current.goal and (nextPosition-current.goal).Magnitude>2.5 then
+                                requestPlan("Atualizando destino do cidadão",true)
+                            elseif current.waypoint and atWaypoint(current.waypoint) and current.advance then
+                                current.advance()
+                            elseif os.clock()-current.progressAt>=2.4 then
+                                current.progressAt=os.clock()
+                                requestPlan("Personagem sem progresso na rota",false)
+                            end
                         end
                     end
                 elseif current.phase == "holding" and not inRange(entry,prompt,character,root) then
@@ -892,12 +941,13 @@ function AutoFame.new(services, config, onError)
             if route == current then current.scope:Delay(0.3,guard(monitor)) end
         end
         choose = function()
-            scheduled = nil
+            scheduled = nil;scheduledAt=nil
             if not scope.alive or route then return end
             local character,humanoid,root = characterParts()
             if not character then self:Publish("Aguardando personagem vivo"); return end
             local nearest,chosen,distance = nil,nil,config:Get("autoRadius")
-            local alive,interactions,pending = 0,0,0
+            local alive,interactions,pending,cooling = 0,0,0,0
+            local nextRetry=math.huge
             for _,entry in pairs(self.records) do
                 if valid(entry) then
                     alive += 1
@@ -905,7 +955,9 @@ function AutoFame.new(services, config, onError)
                     local prompt = getPrompt(entry)
                     if prompt then
                         interactions += 1
-                        if not state.attempted and not entry.blocked then
+                        if not state.attempted and entry.retryAt and entry.retryAt>os.clock() then
+                            cooling+=1;nextRetry=math.min(nextRetry,entry.retryAt-os.clock())
+                        elseif not state.attempted then
                             pending += 1
                             local range = (root.Position-promptPosition(prompt)).Magnitude
                             if range <= distance then nearest=entry; chosen=prompt; distance=range end
@@ -915,15 +967,23 @@ function AutoFame.new(services, config, onError)
             end
             if nearest then startRoute(nearest,chosen,character,humanoid,root)
             elseif interactions == 0 then self:Publish("Sem ProximityPrompt de conversa utilizável · use Inspecionar NPCs")
-            elseif pending > 0 then self:Publish("NPCs fora do raio configurado · aumente o raio ou atualize a rota")
+            elseif pending > 0 then
+                self:Publish("Aguardando cidadão entrar no raio · busca retoma automaticamente")
+                schedule(math.min(1.5,nextRetry))
+            elseif cooling > 0 then
+                self:Publish("Rotas em espera temporária · tentando outros cidadãos assim que disponíveis")
+                schedule(math.max(0.1,nextRetry))
             else self:Publish("Sem NPCs pendentes · aguardando novos NPCs ou nova vida observada") end
         end
         schedule = function(delay)
-            if not scope.alive or route or scheduled then return end
-            scheduled = scope:Delay(delay or 0.1,guard(choose))
+            if not scope.alive or route then return end
+            local due=os.clock()+(delay or 0.1)
+            if scheduled and scheduledAt and scheduledAt<=due then return end
+            if scheduled then scheduled() end
+            scheduledAt=due;scheduled=scope:Delay(delay or 0.1,guard(choose))
         end
         self.wake = function(retryPaths)
-            if retryPaths then for _,entry in pairs(self.records) do entry.blocked=false end end
+            if retryPaths then for _,entry in pairs(self.records) do entry.retryAt=nil;entry.failedRoutes=0 end end
             schedule(0.1)
         end
         local function remove(model)
@@ -934,7 +994,7 @@ function AutoFame.new(services, config, onError)
         end
         local function add(model)
             if not model:IsA("Model") or self.records[model] then return end
-            local entry = { model=model,scope=scope:Child(),prompts={},promptScopes={},blocked=false }
+            local entry = { model=model,scope=scope:Child(),prompts={},promptScopes={},failedRoutes=0 }
             self.records[model] = entry
             local humanoidScope
             local function bindHumanoid()
@@ -944,9 +1004,14 @@ function AutoFame.new(services, config, onError)
                 entry.humanoid = humanoid; humanoidScope = entry.scope:Child()
                 if humanoid then
                     local function health()
+                        local previous=self.ledger.entries[model]
+                        local wasAlive=previous and previous.alive
                         self.ledger:Observe(model,humanoid.Health>0)
                         if humanoid.Health<=0 and route and route.entry==entry then finish(route,"NPC morreu",false) end
-                        if humanoid.Health>0 then entry.blocked=false; schedule(0.1) end
+                        if humanoid.Health>0 then
+                            if not wasAlive then entry.retryAt=nil;entry.failedRoutes=0 end
+                            schedule(0.1)
+                        end
                     end
                     humanoidScope:Connect(humanoid.HealthChanged,guard(health)); health()
                 end
@@ -1323,7 +1388,7 @@ factories["ui/Library"] = function()
 local Scope = requireModule("core/Scope")
 local Theme = requireModule("ui/Theme")
 local Icons = requireModule("ui/Icons")
-local Library = { Version = "1.1.0" }
+local Library = { Version = "1.1.1" }
 local Window = {}; Window.__index = Window
 local Page = {}; Page.__index = Page
 local Control = {}; Control.__index = Control
